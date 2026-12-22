@@ -84,6 +84,8 @@ from .const import (
     FROST_ON_MINUTES,
     HISTORY_MAX_SESSIONS,
     MAX_MINUTES_WITHOUT_SWEEP,
+    MIN_INTERRUPTED_HEATING_MINUTES,
+    OVERDUE_SWEEP_MIN_ELEVATION,
     MIN_DELTA_GAP,
     MIN_SUN_ELEVATION,
     MODE_AUTO,
@@ -116,7 +118,9 @@ from .const import (
     SWEEP_CHECK_SECONDS,
     SWEEP_FIRST_CHECK_SECONDS,
     SWEEP_MIN_SECONDS,
+    SWEEP_EXTENSION_SECONDS,
     SWEEP_STABLE_RANGE,
+    SWEEP_STABLE_WINDOW,
 )
 from .explanation_templates import ExplanationEngine
 from .rl_agent import RLAgent
@@ -442,7 +446,11 @@ class SolarPoolCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
         else:
             decision = self.rl_agent.get_action(context)
-            if decision["action"] == RL_ACTION_WAIT and self._sweep_overdue():
+            if (
+                decision["action"] == RL_ACTION_WAIT
+                and self._sweep_overdue()
+                and (context.get("sun_elevation") or 0) >= OVERDUE_SWEEP_MIN_ELEVATION
+            ):
                 _LOGGER.info("SolarPool: hace más de %d min que no barremos, barrido de control", MAX_MINUTES_WITHOUT_SWEEP)
                 decision["action"] = RL_ACTION_SWEEP
 
@@ -541,7 +549,12 @@ class SolarPoolCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._schedule_save()
 
     async def _async_check_sweep_stability(self, _now: datetime | None = None) -> None:
-        """Análisis de ventana: estable si max-min < 0.2 °C tras >= 60 s y 3 lecturas."""
+        """Estable si, tras >= 60 s, las últimas lecturas varían < 0.2 °C.
+
+        Si al llegar al timeout el retorno sigue bajando (agua estancada y caliente en los
+        colectores todavía saliendo), se extiende hasta SWEEP_EXTENSION_SECONDS: evaluar esa
+        lectura haría arrancar a calentar con un ΔT falso.
+        """
         self._sweep_timer = None
         if self.state != STATE_SWEEPING or self._sweep_start_time is None:
             return
@@ -553,15 +566,25 @@ class SolarPoolCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if t_return is not None:
             self._sweep_readings.append(t_return)
             if elapsed >= SWEEP_MIN_SECONDS and len(self._sweep_readings) >= 3:
-                spread = max(self._sweep_readings) - min(self._sweep_readings)
+                window = self._sweep_readings[-SWEEP_STABLE_WINDOW:]
+                spread = max(window) - min(window)
                 if spread < SWEEP_STABLE_RANGE:
                     is_stable = True
                     _LOGGER.info("Barrido: estabilidad detectada (rango %.2f°C)", spread)
 
-        if is_stable or elapsed >= max_sweep:
+        timed_out = elapsed >= max_sweep
+        if timed_out and not is_stable and elapsed < max_sweep + SWEEP_EXTENSION_SECONDS and self._return_falling():
+            _LOGGER.debug("Barrido: el retorno sigue bajando (agua estancada), se extiende la medición")
+            timed_out = False
+        if is_stable or timed_out:
             await self._async_evaluate_sweep()
         else:
             self._sweep_timer = async_call_later(self.hass, SWEEP_CHECK_SECONDS, self._async_check_sweep_stability)
+
+    def _return_falling(self) -> bool:
+        """El retorno viene bajando en las últimas lecturas (más que el rango de estabilidad)."""
+        window = self._sweep_readings[-SWEEP_STABLE_WINDOW:]
+        return len(window) >= 2 and window[0] - window[-1] >= SWEEP_STABLE_RANGE
 
     async def _async_evaluate_sweep(self) -> None:
         """Mide ΔT tras el barrido y decide calentar o apagar."""
@@ -587,7 +610,6 @@ class SolarPoolCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._session["heating_start"] = dt_util.utcnow().isoformat()
                 self._session["t_pool_start"] = t_pool
             self._reset_heating_tracking()
-            self._delta_readings.append(delta)
             self.expected_gain = self.rl_agent.expected_gain(context, 60)
             _LOGGER.info("SolarPool: ΔT=%.1f°C >= %.1f°C, calentando", delta, self.delta_on)
             self._set_state(STATE_HEATING, self.explanation_engine.get_heating_explanation(context))
@@ -642,6 +664,10 @@ class SolarPoolCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._heating_missing_reads = 0
 
         self._delta_readings.append(t_return - t_pool)
+        if self._session is not None:
+            # Última lectura con la bomba en marcha: permite aprender si la sesión se corta desde afuera
+            self._session["t_pool_last"] = t_pool
+            self._session["t_last"] = dt_util.utcnow().isoformat()
         median = statistics.median(self._delta_readings)
         self.current_delta = round(median, 2)
         self._update_daily(t_pool)
@@ -689,6 +715,19 @@ class SolarPoolCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         heating_minutes = 0.0
         gain = 0.0
         heating_start = session.get("heating_start")
+        interrupted = False
+        if aborted and heating_start and session.get("t_last") and session.get("t_pool_last") is not None:
+            # Cortada desde afuera (bomba apagada, reinicio, Master): si llegó a calentar, se cierra
+            # con la última lectura tomada con la bomba en marcha (con la bomba quieta no es confiable).
+            last = dt_util.parse_datetime(session["t_last"])
+            start = dt_util.parse_datetime(heating_start)
+            if last and start and (last - start).total_seconds() / 60 >= MIN_INTERRUPTED_HEATING_MINUTES:
+                interrupted = True
+                aborted = False
+                heated = True
+                now = last
+                t_pool_end = session["t_pool_last"]
+                pump_minutes = (now - sweep_start).total_seconds() / 60
         if heated and heating_start and t_pool_end is not None and session.get("t_pool_start") is not None:
             heating_minutes = (now - (dt_util.parse_datetime(heating_start) or now)).total_seconds() / 60
             gain = round(t_pool_end - session["t_pool_start"], 2)
@@ -706,6 +745,8 @@ class SolarPoolCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "wind": session.get("wind"),
             "elevation": session.get("elevation"),
         }
+        if interrupted:
+            record["interrupted"] = True
 
         if not aborted and session.get("learn", True):
             reward = self.rl_agent.calculate_reward(outcome == "heated", gain, pump_minutes)

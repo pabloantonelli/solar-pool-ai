@@ -134,6 +134,7 @@ Los nombres siguen el idioma del servidor de Home Assistant (*Ajustes → Sistem
 
 | Versión | Cambios principales |
 |---------|---------------------|
+| **0.2.1** | 🌿 El modo **Eco** corta antes (cuando el colector aporta menos de 2,5 °C): menos horas de bomba. 🐛 La medición ya no se confunde con el agua caliente que quedó quieta en los colectores, no hace barridos de control con el sol bajo y aprende también de las sesiones que se cortaron a mano. Se conserva todo lo aprendido. |
 | **0.2.0** | 🎛️ Nuevo modo **Eco**; "Vacaciones" ahora se llama **Pausa (solo protecciones)**. 🌍 Todas las entidades traducidas. ⏱️ El intervalo de consulta pasa a ser automático (cada 10 min). 📖 README más simple. |
 | **0.1.0** | 🔥 Calienta midiendo la temperatura real del agua que vuelve del techo, y aprende cuándo vale la pena medir (el aprendizaje arranca de cero). 🎛️ Modos Automático, Boost y Vacaciones. ❄️ Antiheladas y 🌙 enfriamiento nocturno. 🚨 Aviso de problemas. 🐛 Arreglos: el slider de temperatura máxima ahora funciona, la bomba no queda prendida tras reiniciar y recargar la integración no duplica ciclos. |
 | **0.0.10** | 🎨 **Ícono propio**: La integración incluye su ícono en `brand/` (PNG transparente); Home Assistant 2026.3+ lo muestra automáticamente. |

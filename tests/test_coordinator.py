@@ -314,7 +314,7 @@ async def test_eco_mode_raises_thresholds(hass: HomeAssistant, pump_calls, advan
     coord = coordinator_of(hass, entry)
     assert (coord.delta_on, coord.delta_off) == (2.0, 1.0)
     await coord.async_set_mode(MODE_ECO)
-    assert (coord.delta_on, coord.delta_off) == (3.5, 1.5)
+    assert (coord.delta_on, coord.delta_off) == (3.5, 2.5)
 
     # ΔT 3 °C: en Automático calentaría, en Eco no
     await advance(15)
@@ -322,3 +322,71 @@ async def test_eco_mode_raises_thresholds(hass: HomeAssistant, pump_calls, advan
     await advance(75)
     assert coord.state == STATE_IDLE
     assert coord.last_session["outcome"] == "low_delta"
+
+
+async def test_eco_cuts_heating_below_2_5(hass: HomeAssistant, pump_calls, advance) -> None:
+    set_day(hass)
+    set_world(hass, pool=25, ret=25)
+    entry, coord = await _start_and_sweep(hass, advance, ret_after_sweep=30)
+    assert coord.state == STATE_HEATING
+    await coord.async_set_mode(MODE_ECO)
+    # ΔT 2 °C: en Automático seguiría calentando, en Eco corta
+    hass.states.async_set(RETURN, "27")
+    await advance(60 * 5)
+    assert coord.state == STATE_IDLE
+    assert coord.last_session["outcome"] == "heated"
+
+
+async def test_sweep_waits_for_stale_water_to_flush(hass: HomeAssistant, pump_calls, advance) -> None:
+    """Retorno que sigue bajando al llegar al timeout: no se evalúa el ΔT falso."""
+    set_day(hass)
+    set_world(hass, pool=25, ret=40)  # agua estancada y caliente en los colectores
+    entry = await setup_entry(hass)
+    coord = coordinator_of(hass, entry)
+    await advance(15)
+    assert coord.state == STATE_SWEEPING
+    ret = 40.0
+    for _ in range(14):  # baja 1 °C cada 15 s durante ~210 s (más que el timeout de 180 s)
+        ret -= 1
+        hass.states.async_set(RETURN, str(ret))
+        await advance(15)
+    assert coord.state == STATE_SWEEPING  # extendido, todavía bajando
+    hass.states.async_set(RETURN, "25.5")  # se vació: ΔT real 0.5
+    await advance(90)
+    assert coord.state == STATE_IDLE
+    assert coord.last_session["outcome"] == "low_delta"
+    assert coord.last_session["delta_start"] == 0.5
+
+
+async def test_no_overdue_sweep_with_low_sun(hass: HomeAssistant, pump_calls, advance) -> None:
+    from custom_components.solarpool_ai.const import RL_ACTION_WAIT
+
+    set_day(hass, elevation=12)
+    set_world(hass, pool=25, ret=25)
+    entry = await setup_entry(hass)
+    coord = coordinator_of(hass, entry)
+    with patch.object(coord.rl_agent, "get_action", return_value={"state": 0, "action": RL_ACTION_WAIT, "is_learning": False}):
+        await advance(15)
+    assert coord.state == STATE_WAITING
+    assert pump_calls == []
+
+
+async def test_interrupted_heating_is_learned(hass: HomeAssistant, pump_calls, advance) -> None:
+    set_day(hass)
+    set_world(hass, pool=25, ret=25)
+    entry, coord = await _start_and_sweep(hass, advance, ret_after_sweep=30)
+    assert coord.state == STATE_HEATING
+    episodes = coord.rl_agent.episode_count
+    hass.states.async_set(POOL, "25.5")
+    hass.states.async_set(RETURN, "30.5")
+    await advance(60 * 20)
+    assert coord.state == STATE_HEATING
+
+    hass.states.async_set(PUMP, "off")  # se apaga desde afuera
+    hass.states.async_set(POOL, "24")  # con la bomba quieta la lectura no sirve
+    await hass.async_block_till_done()
+    session = coord.last_session
+    assert session["outcome"] == "heated"
+    assert session["interrupted"] is True
+    assert session["gain"] == 0.5
+    assert coord.rl_agent.episode_count == episodes + 1

@@ -54,6 +54,10 @@ SWEEP_FIRST_CHECK_SECONDS: Final = 30
 SWEEP_CHECK_SECONDS: Final = 15
 SWEEP_MIN_SECONDS: Final = 60
 SWEEP_STABLE_RANGE: Final = 0.2  # °C
+SWEEP_STABLE_WINDOW: Final = 4  # últimas lecturas (≈45 s) para juzgar estabilidad
+SWEEP_EXTENSION_SECONDS: Final = 300  # extra si al llegar al timeout el retorno sigue bajando (agua estancada)
+OVERDUE_SWEEP_MIN_ELEVATION: Final = 20  # con sol más bajo no se fuerza el barrido de control
+MIN_INTERRUPTED_HEATING_MINUTES: Final = 15  # sesión cortada desde afuera: se aprende si calentó al menos esto
 # Enfriamiento nocturno
 COOLING_MARGIN: Final = 1.0  # empezar si pileta > max_temp + margen
 COOLING_AMBIENT_GAP: Final = 3.0  # y ambiente < pileta - gap
@@ -102,7 +106,7 @@ MODE_VACATION: Final = "vacation"  # se muestra como "Pausa (solo protecciones)"
 MODES: Final = [MODE_AUTO, MODE_ECO, MODE_BOOST, MODE_VACATION]
 # Eco: exige más ΔT para encender y corta antes (menos horas de bomba)
 ECO_DELTA_ON_EXTRA: Final = 1.5
-ECO_DELTA_OFF_EXTRA: Final = 0.5
+ECO_DELTA_OFF_EXTRA: Final = 1.5  # Eco: corta con ΔT < 2.5 (con los defaults)
 
 # ---------------------------------------------------------------------------
 # Language

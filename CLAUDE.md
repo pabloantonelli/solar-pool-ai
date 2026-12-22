@@ -26,15 +26,15 @@ tick lento (cada 10 min fijo, CYCLE_INTERVAL_MINUTES)   tick rápido (cada 60 s,
   ├─ modo vacaciones → IDLE                                ├─ antiheladas (_async_handle_frost)
   ├─ decisión: force / boost / bomba ya prendida → SWEEP   └─ enfriamiento nocturno (_async_handle_night_cooling)
   │            si no, rl_agent.get_action(contexto clima)
-  │            WAIT pero >60 min sin barrer → SWEEP
+  │            WAIT pero >60 min sin barrer y sol ≥ 20° → SWEEP
   ├─ WAIT → estado WAITING
   └─ SWEEP → _async_start_sweep
 ```
-- **Barrido** (`_async_check_sweep_stability`): primer chequeo a los 30 s, después cada 15 s. Es estable si, con ≥60 s y ≥3 lecturas, el rango (máx − mín) del retorno es < 0.2 °C. Timeout: `sweep_duration`.
+- **Barrido** (`_async_check_sweep_stability`): primer chequeo a los 30 s, después cada 15 s. Es estable si, con ≥60 s y ≥3 lecturas, el rango (máx − mín) de las últimas 4 lecturas del retorno es < 0.2 °C. Timeout: `sweep_duration`; si al llegar el retorno sigue bajando (agua estancada caliente en los colectores) se extiende hasta +300 s, para no arrancar a calentar con un ΔT falso.
 - **Evaluación** (`_async_evaluate_sweep`): ΔT = retorno − pileta. Si ΔT ≥ `delta_on` (2.0), pasa a HEATING sin duración fija. Si no, cierra la sesión como `low_delta` y libera la bomba.
 - **HEATING**: cada 60 s toma la mediana de las últimas 3 lecturas de ΔT. Corta tras 3 lecturas seguidas < `delta_off` (1.0; siempre ≥0.2 por debajo de `delta_on`). También corta por `max_temp`, sol bajo o modo vacaciones.
 - **Liberar la bomba** (`_async_release_pump`): respeta `DEFAULT_MIN_RUN_TIME` (10 min desde que la prendimos), usando `_off_timer`.
-- **Sesión** (`self._session`, persistida) = barrido + calentamiento. `_async_end_session` calcula la recompensa y llama a `rl_agent.update(state, action, reward)` con el estado/acción **guardados en la sesión** (atribución explícita). Outcomes posibles: `heated` / `low_delta` / `aborted` (no se aprende).
+- **Sesión** (`self._session`, persistida) = barrido + calentamiento. `_async_end_session` calcula la recompensa y llama a `rl_agent.update(state, action, reward)` con el estado/acción **guardados en la sesión** (atribución explícita). Outcomes posibles: `heated` / `low_delta` / `aborted` (no se aprende). Una sesión cortada desde afuera (bomba apagada, reinicio, Master) que calentó ≥15 min se cierra como `heated` con `interrupted: true`, usando la última lectura con bomba en marcha (`t_pool_last`/`t_last` en la sesión), y sí se aprende.
 - **Recompensa**: barrido sin calentar = −0.1; calentó = ganancia real (pileta al cerrar − pileta al empezar a calentar) − 0.05 por hora de bomba. Las sesiones con la bomba ya prendida por filtrado no se aprenden (`learn=False`).
 - **Estados**: idle, waiting, sweeping, measuring, heating, cooldown (pileta ≥ máx), cooling (enfriamiento nocturno), frost (antiheladas), error.
 
@@ -65,7 +65,7 @@ Desde v0.2.0 el intervalo es fijo (10 min): `scan_interval` quedó como clave le
 - Estado RL = UV(4) × viento(3) × elevación(3) × hora solar(3). ΔT no entra, porque no se conoce antes de barrer.
 
 ## Modos y protecciones
-- `select mode`: `auto` | `eco` (delta_on +1.5, delta_off +0.5; ver las properties `delta_on`/`delta_off`) | `boost` (barre en cada tick; vuelve a auto al atardecer, en `_on_night`) | `vacation` (en la UI se llama "Pausa (solo protecciones)"; no calienta, las protecciones siguen activas).
+- `select mode`: `auto` | `eco` (delta_on +1.5, delta_off +1.5 → con defaults 3.5/2.5; ver las properties `delta_on`/`delta_off`) | `boost` (barre en cada tick; vuelve a auto al atardecer, en `_on_night`) | `vacation` (en la UI se llama "Pausa (solo protecciones)"; no calienta, las protecciones siguen activas).
 - Switch Master OFF = apagado total, incluidas las protecciones.
 - Antiheladas (switch config, OFF por defecto): si el ambiente baja de `frost_threshold`, circula 10 min cada 30. Sale con umbral + 1 °C.
 - Enfriamiento nocturno (switch config, OFF por defecto): de noche, si la pileta supera máx + 1 y el ambiente está por debajo de pileta − 3, circula en bloques de 30 min hasta que la pileta llega a ≤ máx.

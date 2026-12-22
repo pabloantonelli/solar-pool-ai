@@ -26,3 +26,5 @@ submit_brand.sh
 # Tests
 .venv-test/
 .pytest_cache/
+
+.bender-hub.json
